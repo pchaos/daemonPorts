@@ -779,9 +779,7 @@ static void print_help(void) {
         "}\n");
 }
 
-/* Separate simpler group builder used by main (kept explicit). */
 static int build_groups(LiteConfig *cfg) {
-    /* count groups */
     size_t ng = 0;
     for (size_t i = 0; i < cfg->count; i++) {
         if (!cfg->ports[i].group || !cfg->ports[i].group[0]) continue;
@@ -790,8 +788,6 @@ static int build_groups(LiteConfig *cfg) {
     if (ng == 0) return 1;
     g_groups = calloc(ng, sizeof(Group));
     if (!g_groups) return 0;
-    char **group_cmds = calloc(ng, sizeof(char *));
-    if (!group_cmds) return 0;
 
     for (size_t i = 0; i < cfg->count; i++) {
         const char *gname = cfg->ports[i].group;
@@ -807,20 +803,10 @@ static int build_groups(LiteConfig *cfg) {
             if (g_group_count >= ng) break;
             g_groups[g_group_count].name = strdup(gname);
             if (!g_groups[g_group_count].name) return 0;
-            group_cmds[g_group_count] = strdup(cfg->ports[i].command);
-            if (!group_cmds[g_group_count]) return 0;
             g_groups[g_group_count].launched = 0;
-            found = (int)g_group_count;
             g_group_count++;
-        } else if (strcmp(group_cmds[found], cfg->ports[i].command) != 0) {
-            fprintf(stderr, "错误: 组 '%s' 中的端口 command 不一致\n", gname);
-            for (size_t k = 0; k < g_group_count; k++) free(group_cmds[k]);
-            free(group_cmds);
-            return 0;
         }
     }
-    for (size_t k = 0; k < g_group_count; k++) free(group_cmds[k]);
-    free(group_cmds);
     return 1;
 }
 
