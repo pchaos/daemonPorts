@@ -22,3 +22,7 @@ _Avoid_: override、bypass mode
 **Eviction (驱逐)**:
 物理与虚拟内存双双持续超过临界阈值(默认 15 分钟)后,gatekeeper 自动关闭"无数据流量最久"的运行中子配置项;被关闭条目本次运行内粘性禁用(重启或 /reload 才重新武装)。
 _Avoid_: OOM kill、杀最重者
+
+**Litecore (精简核心)**:
+面向小内存嵌入式设备（如剩余内存 ~2MB 的中兴微随身 WiFi）的独立精简版 gatekeeper 可执行文件。仅保留 simple 模式(接管端口→等待页→拉起后端→释放端口)与基本生命周期（重试、自动重启、空闲停后端、端口分组、启动即拉起）；无控制端口、无 mixed/proxy、无 TCP 监控、无 system_monitor。单线程 `poll()`，纯 C99 实现。
+_Avoid_: lite 模式、mini gatekeeper

@@ -197,6 +197,27 @@ target("test-gatekeeper")
         end
     end)
 
+-- ── litecore 精简版（纯 C，单线程 poll，仅 simple 模式）──────────────
+target("gatekeeper-lite")
+    set_kind("binary")
+    set_languages("c99")
+    add_files("src/lite/main.c", "src/lite/config.c")
+    add_defines("GATEKEEPER_VERSION=\"" .. GATEKEEPER_VERSION .. "\"")
+    add_includedirs("src/lite")
+    add_cflags("-Os", "-Wall", "-Wextra", "-Wpedantic",
+               "-ffunction-sections", "-fdata-sections")
+    add_ldflags("-Wl,--gc-sections", "-s")
+    set_default(false)
+    after_build(function(target)
+        import("core.project.config")
+        local plat  = config.get("plat") or "native"
+        local arch  = config.get("arch") or os.arch()
+        local output_dir = path.join(os.projectdir(), "build", "lite", plat .. "-" .. arch)
+        os.mkdir(output_dir)
+        os.cp(target:targetfile(), path.join(output_dir, target:filename()))
+        print("✅ 构建完成: " .. path.join(output_dir, target:filename()))
+    end)
+
 target("smoke-n45")
     -- N4/N5 冒烟: 流式 /run 并发互不干扰 + 超时连组杀孙进程
     set_kind("binary")
