@@ -90,6 +90,8 @@ private:
     void handleVersion(int fd, const HttpRequest& req);
     void handleHealth(int fd, const HttpRequest& req);
     void handleStatus(int fd, const HttpRequest& req);
+    void handlePortStop(int fd, const HttpRequest& req);
+    void handleProgramStop(int fd, const HttpRequest& req);
     void handleSysInfo(int fd, const HttpRequest& req);
     void handleProcs(int fd, const HttpRequest& req);
     // 等待页专用：GET /__set_refresh?name=&listen=&secs=&token= → 调整 refresh_seconds。

@@ -29,6 +29,7 @@
 - **proxy 模式**：SOCKS5 代理服务器，支持无认证 / USER+PASS 认证，转发到 HTTP 后端
 - **控制端口热加载**：通过 HTTP 控制端口运行时热加载配置，支持 Token 认证，无需重启进程
 - **控制端口命令执行（/run）**：白名单预设命令 + 临时命令双通道，临时命令需 Token + PIN 双重认证（常量时间比较，防暴力破解），支持同步 JSON 与 chunked 流式输出
+- **按端口/程序名停止后端（/port/stop、/program/stop）**：运行期停止指定条目的后端进程并阻止自动重拉，端口保持监听、下次连接按需重启；`/port/stop` 用唯一主键 `listen` 定位，`/program/stop` 用 `name` 定位（重名返回 `409` 并附候选 `listen` 列表）
 - **外部占用回收**：端口被外部进程占用（如 `docker-proxy`）时，绑定失败先指数退避重试；配置了 `stop_command` 的条目会转为外部占用监控，空闲超时后执行 `stop_command` 回收端口并重新接管；未配置则只监控不干预（详见 [CONFIG.md](CONFIG.md#外部占用回收绑定失败--放弃管理)）
 - **自动重启**：`auto_restart: true` 时后端退出后自动重新启动
 - **绑定失败指数退避重试**：端口被占用时指数退避重试，最长不超过 `max_retry_seconds`
@@ -210,6 +211,27 @@ echo '{"ports":[{"listen":":1080","mode":"proxy","http_target":"127.0.0.1:8080"}
 # 同时监听 IPv4 + IPv6（dual-stack，单条 [::]:端口 即可，勿再写一条 :端口）
 echo '{"ports":[{"listen":"[::]:3000","command":"./app"}]}' | ./gatekeeper -
 ```
+
+### 控制端口：停止指定条目后端
+
+运行期可按监听端口或程序名停止某个条目的后端进程。停止后端口**保持监听**，下次客户端连接按需重新拉起后端；适用于 tweak 配置后想让某个后端重载、或临时释放后端占用的内存。
+
+```bash
+# 按监听端口停止（唯一主键，精确）
+curl -X POST http://127.0.0.1:29999/port/stop \
+  -H "Content-Type: application/json" -H "X-Auth-Token: my-secret-token" \
+  -d '{"listen": ":20128"}'
+
+# 按程序名停止（name 可能重名，重名时返回 409 并列出候选）
+curl -X POST http://127.0.0.1:29999/program/stop \
+  -H "Content-Type: application/json" -H "X-Auth-Token: my-secret-token" \
+  -d '{"name": "9router"}'
+```
+
+- 鉴权与 `/run`、`/reload` 一致：`control.auth.type == "token"` 时需 `X-Auth-Token`，否则直接放行。
+- 响应立即返回 `200 {"status":"stopping",...}`，实际停止在后台执行（`stop_command` → SIGTERM → SIGKILL），不阻塞控制端口。
+- 端口与程序名分别见 `/status` 各条目的 `listen`、`name` 字段（`running` 表示后端当前是否在跑）。
+- 详见 [CONFIG.md](CONFIG.md#停止后端post-portstoppost-programstop)。
 
 ## systemd 集成
 

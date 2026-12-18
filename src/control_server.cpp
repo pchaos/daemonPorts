@@ -282,10 +282,111 @@ bool ControlServer::handleRequest(int clientFd) {
         return true;
     } else if (req.method == "POST" && req.path == "/run") {
         return handleRun(clientFd, req);
+    } else if (req.method == "POST" && req.path == "/port/stop") {
+        handlePortStop(clientFd, req);
+        return true;
+    } else if (req.method == "POST" && req.path == "/program/stop") {
+        handleProgramStop(clientFd, req);
+        return true;
     } else {
         sendError(clientFd, 404, "Not Found");
         return true;
     }
+}
+
+// ── 停止后端：POST /port/stop、POST /program/stop ──────────────────────
+// /port/stop    body: {"listen": ":20128"}
+// /program/stop body: {"name": "9router"}
+// 锁内移出目标 relay → 立即响应 → 后台线程执行 evict()（优雅停止后端并
+// 重新武装监听线程，下次客户端连接按需重启）。避免 stop_command/SIGTERM
+// 宽限阻塞控制端口（最长数十秒）。完成后再放回 g_relays；若期间热加载已
+// 创建同地址实例则丢弃旧实例（与 system_monitor 驱逐路径一致）。
+static void evictRelayInBackground(std::unique_ptr<PortRelay> victim) {
+    victim->evict();
+    std::lock_guard<std::mutex> lock(g_relaysMutex);
+    for (auto& r : g_relays) {
+        if (r->listenAddr() == victim->listenAddr()) {
+            std::cout << "[ControlServer] 停止期间 [" << victim->name()
+                      << "] 已被热加载替换，丢弃旧实例" << std::endl;
+            victim->stop();
+            return;
+        }
+    }
+    g_relays.push_back(std::move(victim));
+}
+
+void ControlServer::handlePortStop(int fd, const HttpRequest& req) {
+    JsonValue body = parse_json(req.body);
+    if (!body.is_obj()) { sendError(fd, 400, "invalid JSON body"); return; }
+    const JsonValue* lv = body.get("listen");
+    std::string listen = lv ? lv->as_str() : "";
+    if (listen.empty()) { sendError(fd, 400, "missing 'listen'"); return; }
+
+    std::unique_ptr<PortRelay> victim;
+    {
+        std::lock_guard<std::mutex> lock(g_relaysMutex);
+        for (auto it = g_relays.begin(); it != g_relays.end(); ++it) {
+            if ((*it)->listenAddr() == listen) {
+                victim = std::move(*it);
+                g_relays.erase(it);
+                break;
+            }
+        }
+    }
+    if (!victim) { sendError(fd, 404, "relay not found"); return; }
+
+    std::string name = victim->name();
+    std::cout << "[ControlServer] /port/stop listen=" << listen << " (" << name << ")" << std::endl;
+    std::string resp = "{\"status\":\"stopping\",\"listen\":\"" + jsonEscape(listen)
+                     + "\",\"name\":\"" + jsonEscape(name) + "\"}";
+    sendResponse(fd, 200, "application/json", resp);
+    std::thread(evictRelayInBackground, std::move(victim)).detach();
+}
+
+void ControlServer::handleProgramStop(int fd, const HttpRequest& req) {
+    JsonValue body = parse_json(req.body);
+    if (!body.is_obj()) { sendError(fd, 400, "invalid JSON body"); return; }
+    const JsonValue* nv = body.get("name");
+    std::string name = nv ? nv->as_str() : "";
+    if (name.empty()) { sendError(fd, 400, "missing 'name'"); return; }
+
+    std::unique_ptr<PortRelay> victim;
+    std::string matchesJson;
+    {
+        std::lock_guard<std::mutex> lock(g_relaysMutex);
+        std::vector<size_t> idxs;
+        for (size_t i = 0; i < g_relays.size(); ++i) {
+            if (g_relays[i]->name() == name) idxs.push_back(i);
+        }
+        if (idxs.size() == 1) {
+            victim = std::move(g_relays[idxs[0]]);
+            g_relays.erase(g_relays.begin() + (long)idxs[0]);
+        } else if (idxs.size() > 1) {
+            matchesJson = "[";
+            for (size_t k = 0; k < idxs.size(); ++k) {
+                if (k) matchesJson += ",";
+                matchesJson += "{\"name\":\"" + jsonEscape(g_relays[idxs[k]]->name())
+                             + "\",\"listen\":\"" + jsonEscape(g_relays[idxs[k]]->listenAddr()) + "\"}";
+            }
+            matchesJson += "]";
+        }
+    }
+    if (!victim) {
+        if (!matchesJson.empty()) {
+            sendResponse(fd, 409, "application/json",
+                         "{\"error\":\"ambiguous program name\",\"matches\":" + matchesJson + "}");
+        } else {
+            sendError(fd, 404, "relay not found");
+        }
+        return;
+    }
+
+    std::string listen = victim->listenAddr();
+    std::cout << "[ControlServer] /program/stop name=" << name << " listen=" << listen << std::endl;
+    std::string resp = "{\"status\":\"stopping\",\"name\":\"" + jsonEscape(name)
+                     + "\",\"listen\":\"" + jsonEscape(listen) + "\"}";
+    sendResponse(fd, 200, "application/json", resp);
+    std::thread(evictRelayInBackground, std::move(victim)).detach();
 }
 
 void ControlServer::sendResponse(int fd, int status, const std::string& contentType, const std::string& body) {
@@ -378,7 +479,7 @@ void ControlServer::handleStatus(int fd, const HttpRequest&) {
         for (auto& r : g_relays) {
             if (!first) body += ",";
             first = false;
-            body += "{\"name\":\"" + r->name() + "\",\"running\":" + (r->isBackendRunning() ? "true" : "false") + "}";
+            body += "{\"name\":\"" + jsonEscape(r->name()) + "\",\"listen\":\"" + jsonEscape(r->listenAddr()) + "\",\"running\":" + (r->isBackendRunning() ? "true" : "false") + "}";
         }
     }
     body += "]}";

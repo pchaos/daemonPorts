@@ -672,10 +672,12 @@ gatekeeper 支持通过 HTTP 控制端口进行运行时配置热加载，无需
 | 端点 | 方法 | 说明 |
 |------|------|------|
 | `GET /health` | GET | 健康检查，返回 `{"status":"ok"}` |
-| `GET /version` | GET | 返回 gatekeeper 版本号 JSON，如 `{"version":"1.1.18"}` |
+| `GET /version` | GET | 返回 gatekeeper 版本号 JSON，如 `{"version":"1.1.19"}` |
 | `GET /status` | GET | 返回当前端口运行状态 JSON |
 | `POST /run` | POST | 执行命令。白名单命令用 `{"name":"..."}` 指定（仅需 Token）；ad-hoc 命令用 `{"command":"...","pin":"..."}`（需 Token+PIN）。支持 `"stream":true` 流式输出 |
 | `POST /reload` | POST | 重新读取配置文件并应用变更 |
+| `POST /port/stop` | POST | 按监听地址停止指定端口条目的后端：`{"listen": ":20128"}`。返回 `{"status":"stopping","listen":"...","name":"..."}`，后台异步执行优雅停止（`stop_command` → SIGTERM → SIGKILL），端口保持监听、下次连接按需重启 |
+| `POST /program/stop` | POST | 按程序名停止后端：`{"name": "9router"}`。名称不唯一时返回 `409` 并附 `matches` 列表（含各条目的 `listen`），未知名称返回 `404` |
 | `GET /__set_refresh?name=&listen=&secs=&token=` | GET | **等待页专用**：运行期调整指定端口的 `refresh_seconds`（同等待页「快速调整等待延时」按钮）。使用独立能力令牌 `token` 自鉴权（非管理 token），响应带 `Access-Control-Allow-Origin: *` 供等待页跨端口调用；`secs≤0` 表示停用自动重试 |
 | `POST /config` | POST | 接收请求体中的新配置 JSON 并应用 |
 
@@ -698,6 +700,25 @@ service 模板把该目录加入 `ReadWritePaths`；手动部署时需同样处�
 `调整失败`（`{"ok":false,"error":"persist failed"}`）。
 
 无认证或 Token 错误时返回 `401 Unauthorized`。
+
+### 停止后端（POST /port/stop、POST /program/stop）
+
+两种寻址方式分别对应监听端口（唯一主键）与程序名（`name`，可能为空或重复）：
+
+```bash
+curl -X POST http://127.0.0.1:29999/port/stop \
+  -H "Content-Type: application/json" -H "X-Auth-Token: my-secret-token" \
+  -d '{"listen": ":20128"}'
+
+curl -X POST http://127.0.0.1:29999/program/stop \
+  -H "Content-Type: application/json" -H "X-Auth-Token: my-secret-token" \
+  -d '{"name": "9router"}'
+```
+
+- 响应立即返回 `200 {"status":"stopping",...}`；实际停止在后台线程执行，不阻塞控制端口。
+- 停止流程与驱逐一致：`stop_command`（若有）→ SIGTERM（等 10s）→ SIGKILL 兜底。
+- 停完后端口**保持监听**，下次客户端连接按需重新拉起后端（与 `idle_minutes` / 驱逐同一路径）。
+- `GET /status` 的每个条目含 `name`、`listen`、`running`，可用于确定目标。
 
 ### 命令执行（POST /run）
 

@@ -287,3 +287,89 @@ TEST_CASE("ControlServer - malformed and oversized Content-Length rejected") {
 
     server.stop();
 }
+
+// ── 按端口 / 程序名停止后端 ────────────────────────────────────────────
+TEST_CASE("ControlServer - /port/stop 与 /program/stop") {
+    g_relays.clear();
+    auto addRelay = [](const std::string& name, const std::string& listen) {
+        PortConfig c;
+        c.name = name;
+        c.listenAddr = listen;
+        g_relays.push_back(std::unique_ptr<PortRelay>(new PortRelay(c)));
+    };
+    addRelay("alpha", ":19401");
+    addRelay("beta", ":19402");
+    addRelay("dup", ":19403");
+    addRelay("dup", ":19404");
+
+    ControlConfig cfg;
+    cfg.listen = ":19992";
+    cfg.auth.type = "none";
+    ControlServer server(cfg);
+    server.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+    auto post = [&](const std::string& path, const std::string& body) -> std::string {
+        int fd = platform::socket_ai(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return "";
+        sockaddr_in addr;
+        std::memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(19992);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (platform::connect_fd(fd, &addr, sizeof(addr)) < 0) { platform::close_fd(fd); return ""; }
+        platform::set_recv_timeout(fd, 3);
+        std::string req = "POST " + path + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: "
+                        + std::to_string(body.size()) + "\r\n\r\n" + body;
+        platform::write_fd(fd, req.c_str(), req.size());
+        char buf[4096];
+        ssize_t n = platform::read_fd(fd, buf, sizeof(buf));
+        platform::close_fd(fd);
+        return n > 0 ? std::string(buf, static_cast<size_t>(n)) : "";
+    };
+
+    // 1) /port/stop: 参数校验与未知端口
+    CHECK(post("/port/stop", "{}").find("HTTP/1.1 400") != std::string::npos);
+    CHECK(post("/port/stop", "{\"listen\":\":1\"}").find("HTTP/1.1 404") != std::string::npos);
+    CHECK(post("/port/stop", "not json").find("HTTP/1.1 400") != std::string::npos);
+
+    // 2) /port/stop 成功: 200 + listen 从 g_relays 移除
+    std::string rp = post("/port/stop", "{\"listen\":\":19401\"}");
+    CHECK(rp.find("HTTP/1.1 200") != std::string::npos);
+    CHECK(rp.find("\"name\":\"alpha\"") != std::string::npos);
+    {
+        std::lock_guard<std::mutex> lock(g_relaysMutex);
+        bool found = false;
+        for (auto& r : g_relays) if (r->listenAddr() == ":19401") found = true;
+        CHECK(!found);
+    }
+
+    // 3) /program/stop: 重名 → 409 并列出候选；未知 → 404；缺 name → 400
+    std::string ra = post("/program/stop", "{\"name\":\"dup\"}");
+    CHECK(ra.find("HTTP/1.1 409") != std::string::npos);
+    CHECK(ra.find(":19403") != std::string::npos);
+    CHECK(ra.find(":19404") != std::string::npos);
+    CHECK(post("/program/stop", "{\"name\":\"nope\"}").find("HTTP/1.1 404") != std::string::npos);
+    CHECK(post("/program/stop", "{}").find("HTTP/1.1 400") != std::string::npos);
+
+    // 4) /program/stop 唯一命中 → 200 + 从 g_relays 移除
+    std::string rb = post("/program/stop", "{\"name\":\"beta\"}");
+    CHECK(rb.find("HTTP/1.1 200") != std::string::npos);
+    CHECK(rb.find("\"listen\":\":19402\"") != std::string::npos);
+    {
+        std::lock_guard<std::mutex> lock(g_relaysMutex);
+        bool found = false;
+        for (auto& r : g_relays) if (r->name() == "beta") found = true;
+        CHECK(!found);
+    }
+
+    // 等后台 evict 线程完成后再清理，避免 detach 线程访问已析构对象
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    server.stop();
+    // evict 后的 relay 已重新武装监听线程, 析构前先 stop()
+    {
+        std::lock_guard<std::mutex> lock(g_relaysMutex);
+        for (auto& r : g_relays) r->stop();
+    }
+    g_relays.clear();
+}
